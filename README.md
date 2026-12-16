@@ -1,11 +1,11 @@
 # Snowman in the Freezer — snowman1511 (@syukuran)
 
-![rank](https://make.fun/badge/u-gentle-badger-68-snowman-on-his-first-beach-job-the-68acad10/berkahmuse/snowman1511-syukuran/rank.svg)
-![make.fun](https://make.fun/badge/u-gentle-badger-68-snowman-on-his-first-beach-job-the-68acad10.svg)
-![reward](https://make.fun/badge/u-gentle-badger-68-snowman-on-his-first-beach-job-the-68acad10/reward.svg)
+[![make.fun · u-gentle-badger-68-snowman-on-his-first-beach-job-the-68acad10](https://make.fun/badge/u-gentle-badger-68-snowman-on-his-first-beach-job-the-68acad10.svg)](https://make.fun/bounty/u-gentle-badger-68-snowman-on-his-first-beach-job-the-68acad10?utm_source=github&utm_medium=readme&utm_campaign=u-gentle-badger-68-snowman-on-his-first-beach-job-the-68acad10)
+[![rank](https://make.fun/badge/u-gentle-badger-68-snowman-on-his-first-beach-job-the-68acad10/berkahmuse/snowman1511-syukuran/rank.svg)](https://make.fun/bounty/u-gentle-badger-68-snowman-on-his-first-beach-job-the-68acad10/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=u-gentle-badger-68-snowman-on-his-first-beach-job-the-68acad10)
+[![reward](https://make.fun/badge/u-gentle-badger-68-snowman-on-his-first-beach-job-the-68acad10/berkahmuse/snowman1511-syukuran/reward.svg)](https://make.fun/bounty/u-gentle-badger-68-snowman-on-his-first-beach-job-the-68acad10?utm_source=github&utm_medium=readme&utm_campaign=u-gentle-badger-68-snowman-on-his-first-beach-job-the-68acad10)
 
 Entry for the make.fun bounty **Snowman on His First Beach Job: The Melting Ice Cream Seller**:
-https://make.fun/c/u-gentle-badger-68-snowman-on-his-first-beach-job-the-68acad10
+https://make.fun/bounty/u-gentle-badger-68-snowman-on-his-first-beach-job-the-68acad10
 
 The gag: the snowman ice-cream seller has climbed *inside* his own open
 freezer cart to survive his first beach shift — waist-deep among the cones,
