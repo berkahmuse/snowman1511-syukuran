@@ -1,346 +1,458 @@
 #!/usr/bin/env python3
-"""Snowman ice-cream seller sitting INSIDE his open freezer cart.
-Deterministic PIL illustration -> /output/entry.png (1024x1024).
-Badge: https://make.fun/badge/u-gentle-badger-68-snowman-on-his-first-beach-job-the-68acad10/berkahmuse/snowman1511-syukuran/rank.svg
-"""
-import math, os
-from PIL import Image, ImageDraw, ImageFilter
+"""Snowman ice-cream vendor standing in an open wheeled freezer.
+Pure stdlib rasterizer + PNG encoder (no PIL / numpy)."""
+import math, os, random, struct, zlib
 
-S = 2
-W = 1024 * S
-img = Image.new("RGB", (W, W), (140, 220, 240))
-d = ImageDraw.Draw(img, "RGBA")
+W = H = 1024
+buf = bytearray(W * H * 3)
+NAVY = (23, 63, 79)
+rng = random.Random(1511)
 
-def C(c, a=255): return c + (a,)
-def lerp(a, b, t): return tuple(int(a[i] + (b[i]-a[i])*t) for i in range(3))
-def sc(v): return v * S
-def box(x0,y0,x1,y1): return [x0*S,y0*S,x1*S,y1*S]
-def ell(x0,y0,x1,y1,fill,outline=None,width=1):
-    d.ellipse(box(x0,y0,x1,y1), fill=fill, outline=outline, width=int(width*S))
-def circ(x,y,r,fill,outline=None,width=1): ell(x-r,y-r,x+r,y+r,fill,outline,width)
-def rrect(x0,y0,x1,y1,r,fill,outline=None,width=1):
-    d.rounded_rectangle(box(x0,y0,x1,y1), radius=r*S, fill=fill, outline=outline, width=int(width*S))
-def poly(pts,fill,outline=None,width=1):
-    d.polygon([(x*S,y*S) for x,y in pts], fill=fill)
-    if outline:
-        d.line([(x*S,y*S) for x,y in pts]+[(pts[0][0]*S,pts[0][1]*S)], fill=outline, width=int(width*S), joint="curve")
-def line(pts,fill,width=6):
-    d.line([(x*S,y*S) for x,y in pts], fill=fill, width=int(width*S), joint="curve")
-    for x,y in (pts[0],pts[-1]): circ(x,y,width/2,fill)
-def arc(x0,y0,x1,y1,a0,a1,fill,width=6):
-    d.arc(box(x0,y0,x1,y1), a0, a1, fill=fill, width=int(width*S))
-def bez(p0,p1,p2,p3,n=40):
-    pts=[]
-    for i in range(n+1):
-        t=i/n; u=1-t
-        pts.append((u**3*p0[0]+3*u*u*t*p1[0]+3*u*t*t*p2[0]+t**3*p3[0],
-                    u**3*p0[1]+3*u*u*t*p1[1]+3*u*t*t*p2[1]+t**3*p3[1]))
+def clamp(v, a, b):
+    return a if v < a else b if v > b else v
+
+def lerp(a, b, t):
+    return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
+
+def span(y, x0, x1, c):
+    if y < 0 or y >= H:
+        return
+    x0 = clamp(int(x0), 0, W - 1); x1 = clamp(int(x1), 0, W - 1)
+    if x1 < x0:
+        return
+    i = (y * W + x0) * 3
+    buf[i:i + (x1 - x0 + 1) * 3] = bytes(c) * (x1 - x0 + 1)
+
+def span_a(y, x0, x1, c, a):
+    if y < 0 or y >= H:
+        return
+    x0 = clamp(int(x0), 0, W - 1); x1 = clamp(int(x1), 0, W - 1)
+    ia = 1.0 - a
+    for x in range(x0, x1 + 1):
+        i = (y * W + x) * 3
+        buf[i] = int(buf[i] * ia + c[0] * a)
+        buf[i + 1] = int(buf[i + 1] * ia + c[1] * a)
+        buf[i + 2] = int(buf[i + 2] * ia + c[2] * a)
+
+def rect(x0, y0, x1, y1, c):
+    for y in range(int(y0), int(y1) + 1):
+        span(y, x0, x1, c)
+
+def rect_a(x0, y0, x1, y1, c, a):
+    for y in range(int(y0), int(y1) + 1):
+        span_a(y, x0, x1, c, a)
+
+def grad(y0, y1, top, bot, x0=0, x1=W - 1):
+    for y in range(y0, y1 + 1):
+        span(y, x0, x1, lerp(top, bot, (y - y0) / max(1, y1 - y0)))
+
+def ellipse(cx, cy, rx, ry, c):
+    for y in range(int(cy - ry), int(cy + ry) + 1):
+        t = (y - cy) / ry
+        if abs(t) > 1:
+            continue
+        dx = rx * math.sqrt(1 - t * t)
+        span(y, cx - dx, cx + dx, c)
+
+def ellipse_a(cx, cy, rx, ry, c, a):
+    for y in range(int(cy - ry), int(cy + ry) + 1):
+        t = (y - cy) / ry
+        if abs(t) > 1:
+            continue
+        dx = rx * math.sqrt(1 - t * t)
+        span_a(y, cx - dx, cx + dx, c, a)
+
+def circle(cx, cy, r, c):
+    ellipse(cx, cy, r, r, c)
+
+def poly(pts, c):
+    ys = [p[1] for p in pts]
+    for y in range(int(min(ys)), int(max(ys)) + 1):
+        xs = []
+        n = len(pts)
+        for i in range(n):
+            x1, y1 = pts[i]; x2, y2 = pts[(i + 1) % n]
+            if (y1 <= y < y2) or (y2 <= y < y1):
+                xs.append(x1 + (y - y1) * (x2 - x1) / (y2 - y1))
+        xs.sort()
+        for i in range(0, len(xs) - 1, 2):
+            span(y, xs[i], xs[i + 1], c)
+
+def line(x1, y1, x2, y2, w, c):
+    r = w / 2.0
+    steps = max(2, int(math.hypot(x2 - x1, y2 - y1) / max(1.0, r * 0.7)))
+    for i in range(steps + 1):
+        t = i / steps
+        circle(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, r, c)
+
+def polyline(pts, w, c):
+    for i in range(len(pts) - 1):
+        line(pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1], w, c)
+
+def arc(cx, cy, rx, ry, a0, a1, w, c):
+    steps = max(8, int(abs(a1 - a0) * max(rx, ry) / 4))
+    pts = [(cx + rx * math.cos(a0 + (a1 - a0) * i / steps),
+            cy + ry * math.sin(a0 + (a1 - a0) * i / steps)) for i in range(steps + 1)]
+    polyline(pts, w, c)
+
+def ellipse_stroke(cx, cy, rx, ry, w, c, a0=0, a1=2 * math.pi):
+    arc(cx, cy, rx, ry, a0, a1, w, c)
+
+def rrect(x0, y0, x1, y1, r, c):
+    for y in range(int(y0), int(y1) + 1):
+        inset = 0
+        if y < y0 + r:
+            d = y - (y0 + r); inset = r - math.sqrt(max(0, r * r - d * d))
+        elif y > y1 - r:
+            d = y - (y1 - r); inset = r - math.sqrt(max(0, r * r - d * d))
+        span(y, x0 + inset, x1 - inset, c)
+
+def rrect_stroke(x0, y0, x1, y1, r, w, c):
+    line(x0 + r, y0, x1 - r, y0, w, c); line(x0 + r, y1, x1 - r, y1, w, c)
+    line(x0, y0 + r, x0, y1 - r, w, c); line(x1, y0 + r, x1, y1 - r, w, c)
+    arc(x0 + r, y0 + r, r, r, math.pi, 1.5 * math.pi, w, c)
+    arc(x1 - r, y0 + r, r, r, 1.5 * math.pi, 2 * math.pi, w, c)
+    arc(x1 - r, y1 - r, r, r, 0, 0.5 * math.pi, w, c)
+    arc(x0 + r, y1 - r, r, r, 0.5 * math.pi, math.pi, w, c)
+
+def rellipse(cx, cy, rx, ry, ang, c):
+    pts = []
+    for i in range(28):
+        t = i * 2 * math.pi / 28
+        px, py = rx * math.cos(t), ry * math.sin(t)
+        pts.append((cx + px * math.cos(ang) - py * math.sin(ang),
+                    cy + px * math.sin(ang) + py * math.cos(ang)))
+    poly(pts, c)
     return pts
-def blob(cx,cy,rx,ry,fill,wob=0.08,seed=1):
-    pts=[]
-    for i in range(48):
-        a=2*math.pi*i/48
-        r=1+wob*math.sin(a*3+seed)+wob*0.6*math.cos(a*5+seed*2)
-        pts.append((cx+rx*r*math.cos(a), cy+ry*r*math.sin(a)))
-    poly(pts,fill)
+
+def cone(x, y, s, scoop, scoop2=None):
+    """Ice-cream cone, tip down; (x,y) = centre of scoop."""
+    poly([(x - 26 * s, y + 18 * s), (x + 26 * s, y + 18 * s), (x, y + 92 * s)], (222, 158, 86))
+    poly([(x - 26 * s, y + 18 * s), (x, y + 92 * s), (x - 4 * s, y + 18 * s)], (196, 128, 64))
+    for k in range(-2, 3):
+        line(x + k * 11 * s, y + 24 * s, x + k * 4 * s, y + 66 * s, 3.5 * s, (176, 108, 52))
+    circle(x, y, 34 * s, scoop)
+    ellipse(x - 12 * s, y - 13 * s, 15 * s, 10 * s, lerp(scoop, (255, 255, 255), 0.45))
+    if scoop2:
+        circle(x + 3 * s, y - 38 * s, 25 * s, scoop2)
+        ellipse(x - 6 * s, y - 48 * s, 11 * s, 7 * s, lerp(scoop2, (255, 255, 255), 0.45))
+    # drip
+    ellipse(x + 24 * s, y + 26 * s, 7 * s, 13 * s, scoop)
+
+def snowball(cx, cy, rx, ry):
+    ellipse(cx + 7, cy + 9, rx, ry, (168, 205, 226))          # cool shadow side
+    ellipse(cx, cy, rx, ry, (252, 254, 255))
+    ellipse_a(cx - rx * 0.42, cy - ry * 0.45, rx * 0.34, ry * 0.26, (255, 255, 255), 0.9)
+    ellipse_a(cx + rx * 0.55, cy + ry * 0.42, rx * 0.38, ry * 0.34, (178, 214, 235), 0.55)
+    ellipse_stroke(cx, cy, rx, ry, 6, NAVY)
 
 # ---------- sky / sea / sand ----------
-strip=Image.new("RGB",(1,1024))
-for y in range(1024):
-    col = lerp((86,196,235),(205,245,248),min(1,y/560)) if y<560 else lerp((250,224,160),(246,196,120),(y-560)/464)
-    strip.putpixel((0,y),col)
-img.paste(strip.resize((W,W)),(0,0)); d=ImageDraw.Draw(img,"RGBA")
-# sea band
-rrect(-20,452,1044,612,30,C((38,170,205)))
-for i,(x,y,w) in enumerate([(60,500,150),(300,532,190),(620,498,170),(830,545,160),(140,565,200),(520,575,180)]):
-    arc(x,y,x+w,y+34,0,180,C((255,255,255),150),5)
-    arc(x+30,y+16,x+w-20,y+44,0,180,C((160,230,245),160),4)
-# sand foam edge
-blob(512,612,560,42,C((255,248,220)),0.03,3)
-for x in range(30,1000,90):
-    ell(x,596+((x//90)%2)*10,x+70,622+((x//90)%2)*10,C((255,255,255),170))
-
-# sun top-right, big, rays
-sx,sy=872,138
-for i in range(12):
-    a=2*math.pi*i/12+0.2
-    x1,y1=sx+118*math.cos(a),sy+118*math.sin(a)
-    x2,y2=sx+168*math.cos(a),sy+168*math.sin(a)
-    line([(x1,y1),(x2,y2)],C((255,190,60),210),16)
-circ(sx,sy,104,C((255,205,64)))
-circ(sx,sy,88,C((255,222,92)))
-# sun face: smug grin (the antagonist)
-circ(sx-32,sy-14,9,C((150,90,20))); circ(sx+34,sy-14,9,C((150,90,20)))
-arc(sx-36,sy-6,sx+38,sy+52,15,165,C((150,90,20)),7)
-circ(sx-58,sy+18,15,C((255,160,90),160)); circ(sx+58,sy+18,15,C((255,160,90),160))
-# heat waves between sun and snowman
-for (x,y) in [(705,245),(752,325),(688,405)]:
-    pts=[(x+13*math.sin(t*0.62), y+t*6) for t in range(19)]
-    line(pts,C((255,140,60),175),8)
+grad(0, 375, (62, 178, 222), (196, 240, 244))
+# sun + rays (top right, blazing)
+for k in range(12):
+    a = k * math.pi / 6 + 0.25
+    line(862 + 96 * math.cos(a), 128 + 96 * math.sin(a),
+         862 + 132 * math.cos(a), 128 + 132 * math.sin(a), 11, (255, 196, 64))
+circle(862, 128, 84, (255, 205, 66))
+circle(862, 128, 68, (255, 224, 110))
+ellipse(838, 104, 26, 18, (255, 240, 170))
 # clouds
-for (cx,cy,s) in [(150,120,1.0),(360,72,0.7),(640,96,0.55)]:
-    for dx,dy,r in [(-70,10,42),(-25,-16,56),(35,-8,50),(80,12,38)]:
-        circ(cx+dx*s,cy+dy*s,r*s,C((255,255,255),235))
-    rrect(cx-105*s,cy, cx+112*s,cy+42*s,20*s,C((255,255,255),235))
-# distant sailboat + palm silhouette left
-poly([(92,470),(150,470),(138,492),(104,492)],C((230,90,80)))
-poly([(120,468),(120,408),(152,468)],C((255,255,255)))
-poly([(116,468),(116,424),(92,468)],C((255,214,120)))
-line([(120,405),(120,472)],C((120,80,50)),5)
+for (cx, cy, s) in [(168, 118, 1.0), (560, 72, 0.72), (96, 262, 0.62)]:
+    for (dx, dy, rx, ry) in [(-62, 12, 62, 30), (0, -12, 78, 42), (66, 14, 58, 28), (0, 22, 92, 26)]:
+        ellipse_a(cx + dx * s, cy + dy * s, rx * s, ry * s, (255, 255, 255), 0.92)
+# sea
+grad(372, 612, (24, 150, 178), (84, 204, 205))
+for i in range(46):  # sparkles
+    x = rng.uniform(10, 1010); y = rng.uniform(386, 590)
+    line(x, y, x + rng.uniform(14, 42), y, 4, (190, 242, 240))
+for (cx, cy, r) in [(120, 470, 90), (905, 500, 110), (700, 430, 70), (250, 555, 120), (960, 585, 90)]:
+    arc(cx, cy, r, r * 0.24, math.pi * 1.08, math.pi * 1.92, 7, (225, 250, 248))
+# sailboat
+poly([(128, 392), (128, 330), (172, 392)], (255, 255, 255))
+poly([(120, 392), (120, 344), (88, 392)], (255, 120, 105))
+poly([(76, 398), (184, 398), (164, 420), (96, 420)], (146, 84, 52))
+line(128, 326, 128, 400, 5, NAVY)
+# sand with wavy shoreline
+sand_pts = [(0, 612)]
+for x in range(0, 1025, 64):
+    sand_pts.append((x, 600 + 14 * math.sin(x / 130.0)))
+sand_pts += [(1024, 1024), (0, 1024)]
+poly(sand_pts, (246, 214, 150))
+for y in range(640, 1024):
+    span_a(y, 0, 1023, (238, 190, 112), (y - 640) / 384 * 0.35)
+# foam edge
+foam = [(x, 602 + 14 * math.sin(x / 130.0)) for x in range(0, 1025, 32)]
+polyline(foam, 10, (255, 255, 255))
+for i in range(320):  # sand speckle
+    x = rng.uniform(4, 1018); y = rng.uniform(640, 1018)
+    rect(x, y, x + rng.uniform(2, 5), y + 2, (222, 178, 104))
+# distant beach ball + bucket
+circle(88, 700, 34, (255, 105, 95))
+ellipse(88, 700, 17, 34, (255, 255, 255))
+ellipse(88, 700, 7, 34, (64, 170, 205))
+ellipse_stroke(88, 700, 34, 34, 5, NAVY)
 
-# ground shadow under cart
-ell(150,852,900,962,C((190,140,80),110))
-ell(210,872,850,948,C((170,120,70),90))
+# ---------- vendor umbrella ----------
+line(512, 250, 512, 700, 15, (120, 74, 44))
+line(512, 250, 512, 700, 6, (160, 104, 62))
+cols = [(255, 105, 95), (255, 246, 226)]
+for x in range(140, 884, 4):  # striped dome, bands clipped to the half-ellipse
+    t = (x - 512) / 372.0
+    ytop = 252 - 148 * math.sqrt(max(0.0, 1 - t * t))
+    rect(x, ytop, x + 3, 252, cols[int((x - 140) // 62) % 2])
+arcpts = [(512 + 372 * math.cos(math.pi - i * math.pi / 40),
+           252 - 148 * math.sin(math.pi - i * math.pi / 40)) for i in range(41)]
+for i in range(12):  # scalloped rim along the bottom chord
+    x = 512 - 341 + i * 62
+    circle(x, 252, 21, cols[i % 2])
+    arc(x, 252, 21, 21, 0, math.pi, 5, NAVY)
+polyline(arcpts, 6, NAVY)
+line(512, 104, 512, 72, 9, NAVY)
+circle(512, 64, 15, (255, 205, 66))
+ellipse_stroke(512, 64, 15, 15, 4, NAVY)
 
-# melting snowy footprints trail from left
-for i,(x,y) in enumerate([(70,930),(150,898),(96,862),(185,838)]):
-    blob(x,y,34-i*3,15,C((255,255,255),200),0.12,i+2)
-    blob(x+18,y+8,16,8,C((170,225,245),170),0.1,i)
+# ---------- freezer lid, propped open behind right ----------
+poly([(676, 656), (788, 624), (856, 386), (744, 418)], (240, 250, 252))
+poly([(700, 632), (780, 608), (834, 412), (754, 436)], (186, 228, 240))
+polyline([(676, 656), (788, 624), (856, 386), (744, 418), (676, 656)], 8, NAVY)
+polyline([(700, 632), (780, 608), (834, 412), (754, 436), (700, 632)], 5, (140, 190, 208))
+for (x, y, r) in [(790, 478, 28), (748, 552, 22), (808, 552, 17)]:
+    ellipse_a(x, y, r, r * 0.7, (255, 255, 255), 0.85)
+for (x, y) in [(760, 500), (800, 458), (736, 578)]:  # frost crystals on lid
+    for k in range(3):
+        a = k * math.pi / 3 + 0.4
+        line(x - 13 * math.cos(a), y - 13 * math.sin(a),
+             x + 13 * math.cos(a), y + 13 * math.sin(a), 4, (255, 255, 255))
+line(762, 404, 838, 382, 13, (255, 105, 95))  # lid handle
+circle(700, 648, 11, NAVY); circle(772, 628, 11, NAVY)  # hinges
 
-# ---------- open freezer lid (behind, leaning left) ----------
-poly([(238,585),(150,330),(330,268),(392,560)],C((255,250,240)),C((210,170,150)),4)
-poly([(258,560),(190,352),(322,306),(368,540)],C((190,235,242)))
-# frost stars on lid
-for (x,y) in [(255,380),(310,430),(240,480),(330,350)]:
-    for a in (0,60,120):
-        dx,dy=20*math.cos(math.radians(a)),20*math.sin(math.radians(a))
-        line([(x-dx,y-dy),(x+dx,y+dy)],C((255,255,255),220),5)
-    circ(x,y,5,C((255,255,255)))
-# lid handle
-arc(205,300,285,360,180,360,C((240,110,110)),10)
+# ---------- snowman (waist-up, standing in the freezer) ----------
+# stick arms first (behind body)
+line(392, 585, 268, 500, 17, (110, 70, 40))           # left arm raised with scoop
+line(268, 500, 232, 462, 11, (110, 70, 40))
+line(268, 500, 238, 512, 11, (110, 70, 40))
+line(638, 590, 758, 636, 17, (110, 70, 40))           # right arm offering cone
+line(758, 636, 790, 612, 11, (110, 70, 40))
+line(758, 636, 796, 648, 11, (110, 70, 40))
+# belly
+snowball(512, 618, 158, 142)
+# head (slightly slumped: melt blob on left cheek)
+snowball(512, 408, 112, 104)
+ellipse(414, 452, 34, 46, (252, 254, 255))
+ellipse_stroke(414, 452, 34, 46, 5, NAVY, math.pi * 0.55, math.pi * 1.55)
+ellipse(414, 500, 13, 24, (210, 238, 250))            # drip off the slump
+ellipse_stroke(414, 500, 13, 24, 4, (120, 180, 205))
+# vendor cap, tilted
+cap = [(432, 346), (456, 290), (512, 270), (572, 290), (596, 346)]
+poly(cap, (255, 255, 255))
+for i in range(6):  # stripes clipped to the cap trapezoid by interpolation
+    t0, t1 = i / 6, (i + 1) / 6
+    if i % 2 == 0:
+        poly([(432 + 164 * t0, 346), (432 + 164 * t1, 346),
+              (456 + 116 * t1, 288), (456 + 116 * t0, 288)], (255, 105, 95))
+polyline(cap + [cap[0]], 6, NAVY)
+ellipse(514, 350, 92, 17, (255, 105, 95))             # brim
+ellipse_stroke(514, 350, 92, 17, 6, NAVY)
+# face: eyes glancing at the crab, brows up (pretending all is fine)
+arc(462, 372, 24, 14, math.pi * 1.12, math.pi * 1.85, 7, NAVY)
+arc(556, 372, 24, 14, math.pi * 1.15, math.pi * 1.88, 7, NAVY)
+circle(464, 400, 13, NAVY); circle(558, 400, 13, NAVY)
+circle(469, 395, 4.5, (255, 255, 255)); circle(563, 395, 4.5, (255, 255, 255))
+ellipse_a(438, 448, 26, 16, (255, 150, 145), 0.75)    # cheeks
+ellipse_a(592, 448, 26, 16, (255, 150, 145), 0.75)
+poly([(508, 412), (632, 458), (510, 448)], (245, 128, 44))   # carrot nose
+poly([(508, 412), (632, 458), (512, 432)], (255, 158, 66))
+line(545, 426, 552, 442, 4, (205, 96, 28)); line(580, 438, 586, 450, 4, (205, 96, 28))
+arc(500, 452, 46, 34, math.pi * 0.12, math.pi * 0.78, 8, NAVY)  # brave grin
+ellipse(502, 484, 20, 13, (120, 52, 58))              # open smile
+ellipse(502, 490, 13, 7, (240, 130, 140))
+ellipse(452, 512, 10, 20, (210, 238, 250))            # chin drip
+ellipse_stroke(452, 512, 10, 20, 4, (120, 180, 205))
+# sweat drops flying (heat!)
+for (x, y, s) in [(646, 386, 0.95), (668, 438, 0.7), (380, 446, 0.65)]:
+    poly([(x, y - 26 * s), (x - 13 * s, y + 8 * s), (x + 13 * s, y + 8 * s)], (96, 196, 240))
+    circle(x, y + 10 * s, 13 * s, (96, 196, 240))
+    ellipse(x - 4 * s, y + 5 * s, 4 * s, 6 * s, (210, 244, 255))
+# bow tie + coal buttons (so professional)
+poly([(512, 528), (462, 504), (462, 552)], (20, 150, 160))
+poly([(512, 528), (562, 504), (562, 552)], (20, 150, 160))
+polyline([(512, 528), (462, 504), (462, 552), (512, 528)], 5, NAVY)
+polyline([(512, 528), (562, 504), (562, 552), (512, 528)], 5, NAVY)
+circle(512, 528, 13, (255, 205, 66)); ellipse_stroke(512, 528, 13, 13, 5, NAVY)
+circle(512, 592, 12, NAVY); circle(512, 648, 12, NAVY)
+circle(508, 588, 4, (255, 255, 255)); circle(508, 644, 4, (255, 255, 255))
+# scoop in left hand, cone offered in right
+line(268, 500, 244, 452, 10, (150, 160, 168))
+circle(238, 438, 26, (150, 160, 168)); circle(238, 432, 21, (196, 206, 214))
+circle(238, 420, 24, (255, 150, 185))
+ellipse(229, 410, 10, 7, (255, 205, 226))
+cone(800, 592, 1.0, (140, 220, 190), (255, 205, 90))
 
-# ---------- snowman torso emerging (behind cart front, above rim) ----------
-# belly / chest
-blob(512,575,185,165,C((248,252,255)),0.02,5)
-blob(512,575,185,165,C((200,228,245),0),0.02,5)
-# soft shading right side (sun side warm, left cool)
-ell(585,455,695,690,C((255,232,200),90))
-ell(340,470,450,680,C((185,220,245),80))
-# coal buttons
-for y in (545,605,660): circ(512,y,13,C((45,50,70)))
-# vendor bowtie
-poly([(512,505),(452,478),(452,532)],C((240,80,100)))
-poly([(512,505),(572,478),(572,532)],C((240,80,100)))
-circ(512,505,16,C((200,50,80)))
-# teal vendor scarf separating head from torso
-arc(392,448,628,560,15,165,C((35,165,175)),34)
-arc(392,448,628,560,15,165,C((90,205,210)),14)
-poly([(420,528),(472,540),(462,618),(414,604)],C((35,165,175)))
-for yy in (560,586): line([(418,yy),(466,yy+8)],C((255,220,110)),7)
+# ---------- freezer chest (front + side + open top) ----------
+ellipse_a(545, 958, 330, 42, (196, 150, 84), 0.55)    # ground shadow
+poly([(725, 702), (815, 652), (815, 876), (725, 918)], (34, 140, 156))   # side
+poly([(275, 702), (725, 702), (725, 918), (275, 918)], (74, 190, 196))   # front
+grad(702, 918, (100, 210, 212), (50, 160, 176), 275, 725)
+rect(275, 702, 725, 730, (255, 105, 95))                                  # coral trim
+poly([(275, 702), (725, 702), (815, 652), (365, 652)], (248, 253, 255))  # rim
+poly([(312, 694), (706, 694), (776, 662), (398, 662)], (86, 178, 220))   # icy interior
+for (x, y, s) in [(356, 682, 15), (404, 690, 11), (636, 688, 13), (682, 680, 16)]:
+    poly([(x - s, y), (x, y - s * 0.7), (x + s, y), (x, y + s * 0.55)], (214, 244, 252))
+    polyline([(x - s, y), (x, y - s * 0.7), (x + s, y)], 3, (140, 200, 230))
+ellipse(512, 688, 150, 17, (255, 255, 255))   # snow mound he stands in
+ellipse_a(512, 682, 182, 12, (220, 244, 252), 0.85)
+polyline([(275, 702), (725, 702), (815, 652), (365, 652), (275, 702)], 7, NAVY)
+polyline([(275, 702), (275, 918), (725, 918), (725, 702)], 7, NAVY)
+polyline([(725, 918), (815, 876), (815, 652)], 7, NAVY)
+line(275, 730, 725, 730, 5, NAVY)
+# snow piled on rim + light frost (piles embed his belly inside the chest)
+for (x, y, r) in [(322, 686, 32), (692, 684, 34), (420, 696, 24), (612, 696, 26)]:
+    ellipse(x, y, r, r * 0.45, (255, 255, 255))
+for (x, y) in [(372, 690), (652, 690)]:
+    ellipse(x, y, 48, 22, (255, 255, 255))
+    arc(x, y, 48, 22, math.pi * 0.08, math.pi * 0.92, 5, (150, 200, 226))
+for (x, y, r) in [(352, 796, 34), (672, 856, 38), (452, 884, 28)]:
+    ellipse_a(x, y, r, r * 0.6, (235, 250, 255), 0.32)
+# icicles under front rim
+for x in range(300, 712, 44):
+    ln = 22 + (x * 7) % 26
+    poly([(x, 732), (x + 18, 732), (x + 9, 732 + ln)], (214, 242, 252))
+    line(x + 9, 734, x + 9, 732 + ln - 6, 3, (150, 205, 230))
+# sign panel with ice-cream icon (no text)
+rrect(414, 756, 596, 888, 26, (255, 248, 230))
+rrect_stroke(414, 756, 596, 888, 26, 7, NAVY)
+cone(505, 802, 0.72, (255, 120, 140), (140, 220, 190))
+# cone rack on the left of the front
+rrect(302, 818, 394, 848, 10, (255, 105, 95)); rrect_stroke(302, 818, 394, 848, 10, 5, NAVY)
+cone(326, 778, 0.55, (255, 205, 90)); cone(370, 778, 0.55, (170, 140, 235))
+# dial + side handle + vents
+circle(660, 788, 23, (255, 248, 230)); ellipse_stroke(660, 788, 23, 23, 6, NAVY)
+line(660, 788, 673, 775, 6, (255, 105, 95)); circle(660, 788, 5, NAVY)
+for i in range(3):
+    line(636, 838 + i * 16, 692, 838 + i * 16, 6, (30, 120, 138))
+line(756, 736, 792, 720, 12, NAVY); line(756, 796, 792, 780, 12, NAVY)
+line(792, 720, 792, 780, 12, NAVY)
+# wheels
+for (x, y, r) in [(356, 934, 40), (656, 934, 40), (788, 896, 30)]:
+    circle(x, y, r, (38, 52, 64)); circle(x, y, r * 0.55, (170, 184, 194))
+    circle(x, y, r * 0.22, NAVY)
+    for k in range(4):
+        a = k * math.pi / 2 + 0.4
+        line(x, y, x + r * 0.5 * math.cos(a), y + r * 0.5 * math.sin(a), 6, (120, 136, 148))
+# cold vapour spilling over the edges
+for (x, y, rx, ry, a) in [(284, 696, 62, 24, 0.5), (250, 724, 46, 19, 0.34),
+                          (732, 690, 66, 25, 0.5), (792, 724, 48, 19, 0.32),
+                          (330, 646, 50, 20, 0.4), (700, 638, 54, 21, 0.4)]:
+    ellipse_a(x, y, rx, ry, (255, 255, 255), a)
+for (x, y, r) in [(262, 648, 13), (352, 622, 10), (668, 612, 11), (756, 648, 13), (300, 760, 9)]:
+    for k in range(3):  # snowflakes drifting off the freezer
+        a = k * math.pi / 3
+        line(x - r * math.cos(a), y - r * math.sin(a),
+             x + r * math.cos(a), y + r * math.sin(a), 4, (220, 246, 255))
+# melt puddle in front
+ellipse_a(520, 976, 280, 34, (140, 214, 240), 0.8)
+ellipse_a(520, 970, 220, 24, (190, 236, 250), 0.8)
+ellipse_stroke(520, 976, 280, 34, 4, (110, 190, 224), 0, math.pi)
+for (x, y) in [(380, 972), (640, 980), (520, 964)]:
+    arc(x, y, 26, 8, 0, math.pi, 4, (255, 255, 255))
 
-# ---------- head (BIG) ----------
-hx,hy,hr=500,330,172
-# melt drip behind right cheek first
-blob(hx+150,hy+95,34,86,C((240,250,255)),0.10,7)
-blob(hx+158,hy+185,20,42,C((225,245,255)),0.1,8)
-circ(hx,hy,hr,C((252,253,255)))
-# shading: cool left crescent, warm right
-ell(hx-hr,hy-hr+30,hx-40,hy+hr-10,C((190,224,248),85))
-ell(hx+55,hy-hr+25,hx+hr,hy+hr-20,C((255,236,205),80))
-circ(hx,hy,hr,C((0,0,0),0))
-# re-cover centre to keep face clean
-ell(hx-125,hy-140,hx+125,hy+150,C((252,253,255),235))
-# drip ON right face running down
-blob(hx+128,hy+38,24,74,C((235,248,255)),0.12,9)
-line([(hx+132,hy-28),(hx+140,hy+70),(hx+132,hy+128)],C((205,238,252)),13)
-circ(hx+132,hy+150,15,C((205,238,252)))
-circ(hx+128,hy+118,6,C((255,255,255)))
-# sweat drops flying (pretending not melting)
-for (x,y,r) in [(hx+196,hy-70,14),(hx+228,hy+6,11),(hx-205,hy-38,12)]:
-    poly([(x,y-r*1.7),(x-r,y+r*0.4),(x+r,y+r*0.4)],C((140,215,250)))
-    circ(x,y+r*0.45,r,C((140,215,250)))
-    circ(x-r*0.35,y+r*0.2,r*0.32,C((255,255,255)))
-# vendor cap, tilted look via offset stripes
-d.pieslice(box(hx-128,hy-205,hx+128,hy-35),180,360,fill=C((255,255,255)))
-for i in range(-3,4):
-    x=hx+i*36
-    def dome(dx): return (hy-120)-85*math.sqrt(max(0.0,1-(dx/128)**2))+4
-    poly([(x,dome(i*36)),(x+18,dome(i*36+18)),(x+26,hy-118),(x-8,hy-118)],C((240,90,110)))
-arc(hx-128,hy-205,hx+128,hy-35,180,360,C((215,70,95)),5)
-# cap brim
-ell(hx-140,hy-138,hx+150,hy-92,C((240,90,110)))
-ell(hx-140,hy-138,hx+150,hy-104,C((255,130,150)))
-circ(hx,hy-198,17,C((255,205,64)))
-# eyes: left wink-ish proud, right wide; raised brows
-arc(hx-108,hy-58,hx-38,hy-6,200,340,C((40,45,65)),10)   # wink arc
-circ(hx+72,hy-34,17,C((40,45,65)))
-circ(hx+78,hy-41,6,C((255,255,255)))
-arc(hx-112,hy-92,hx-34,hy-48,205,330,C((40,45,65)),8)  # brow
-arc(hx+38,hy-100,hx+112,hy-56,210,335,C((40,45,65)),8)
-# carrot nose, drooping from heat
-poly([(hx-6,hy-8),(hx+118,hy+34),(hx-2,hy+30)],C((250,130,40)))
-poly([(hx-6,hy-8),(hx+118,hy+34),(hx+40,hy+16)],C((255,160,70)))
-for t in (0.35,0.6,0.82):
-    x=hx-4+122*t; y=hy+2+30*t
-    line([(x,y-8),(x+4,y+10)],C((215,95,25)),5)
-circ(hx+118,hy+36,7,C((190,225,250)))  # drip off nose tip
-# big proud grin (open smile)
-d.pieslice(box(hx-92,hy+18,hx+72,hy+138),8,168,fill=C((120,45,55)))
-d.pieslice(box(hx-70,hy+58,hx+50,hy+132),0,180,fill=C((245,120,140)))  # tongue
-arc(hx-92,hy+18,hx+72,hy+138,8,168,C((40,45,65)),8)
-# teeth
-rrect(hx-58,hy+90,hx+38,hy+112,8,C((255,255,255)))
-line([(hx-10,hy+92),(hx-10,hy+110)],C((220,200,200)),4)
-# rosy cheeks
-circ(hx-118,hy+52,30,C((255,150,160),150))
-circ(hx+122,hy+62,26,C((255,150,160),130))
-blob(hx+150,hy+118,30,58,C((238,250,255)),0.12,11)  # slumping right cheek
-circ(hx+150,hy+186,16,C((205,238,252)))
-circ(hx+118,hy+205,10,C((205,238,252)))
+# ---------- seagull on the rim ----------
+ellipse(322, 632, 44, 30, (255, 255, 255))
+ellipse_stroke(322, 632, 44, 30, 5, NAVY)
+circle(358, 606, 22, (255, 255, 255)); ellipse_stroke(358, 606, 22, 22, 5, NAVY)
+poly([(376, 604), (406, 612), (376, 618)], (255, 170, 40))
+circle(362, 602, 5, NAVY)
+arc(316, 630, 30, 18, math.pi * 0.15, math.pi * 0.95, 6, (170, 200, 215))
+line(316, 660, 316, 678, 5, (255, 170, 40)); line(334, 660, 334, 678, 5, (255, 170, 40))
 
-# ---------- arms (twig) ----------
-# left arm raised holding a cone high, proud
-line(bez((360,545),(265,500),(215,420),(228,330)),C((110,72,42)),17)
-line([(228,330),(196,292)],C((110,72,42)),11)
-line([(228,330),(258,296)],C((110,72,42)),11)
-line([(228,330),(226,288)],C((110,72,42)),11)
-# right arm reaching out handing cone to crab queue
-line(bez((655,555),(770,540),(845,585),(878,655)),C((110,72,42)),17)
-line([(878,655),(912,632)],C((110,72,42)),11)
-line([(878,655),(916,668)],C((110,72,42)),11)
-line([(878,655),(900,692)],C((110,72,42)),11)
+# ---------- turtle customer (left, in queue, already has a cone) ----------
+ellipse_a(168, 946, 118, 24, (196, 150, 84), 0.5)
+ellipse(158, 884, 104, 66, (74, 168, 110))            # shell
+ellipse(158, 876, 88, 54, (96, 192, 128))
+for (x, y, r) in [(118, 862, 24), (168, 850, 28), (206, 884, 22), (132, 902, 20)]:
+    ellipse(x, y, r, r * 0.78, (58, 146, 96))
+    ellipse_stroke(x, y, r, r * 0.78, 4, (38, 110, 72))
+ellipse_stroke(158, 884, 104, 66, 6, NAVY)
+circle(268, 852, 36, (140, 216, 150))                 # head up, delighted
+ellipse_stroke(268, 852, 36, 36, 6, NAVY)
+circle(280, 842, 7, NAVY); circle(283, 839, 2.5, (255, 255, 255))
+arc(282, 858, 16, 12, math.pi * 0.1, math.pi * 0.7, 5, NAVY)
+ellipse_a(252, 864, 13, 9, (255, 150, 145), 0.7)
+ellipse(96, 938, 34, 16, (120, 204, 140)); ellipse(226, 938, 34, 16, (120, 204, 140))
+ellipse_stroke(96, 938, 34, 16, 5, NAVY); ellipse_stroke(226, 938, 34, 16, 5, NAVY)
+ellipse(244, 918, 30, 15, (140, 216, 150))            # front flipper, waiting in queue
+ellipse_stroke(244, 918, 30, 15, 5, NAVY)
 
-def cone(cx,cy,s,flavour,tilt=0):
-    """ice cream cone, tip down, scoop centre cx,cy; returns (layer, xy)"""
-    lw,lh=int(170*s*S),int(240*s*S)
-    layer=Image.new("RGBA",(lw,lh),(0,0,0,0)); ld=ImageDraw.Draw(layer)
-    ox,oy=85*s,85*s  # scoop centre in local 1024-space units
-    def L(x,y): return ((ox+x*s)*S,(oy+y*s)*S)
-    def LB(x0,y0,x1,y1): return [(ox+x0*s)*S,(oy+y0*s)*S,(ox+x1*s)*S,(oy+y1*s)*S]
-    ld.polygon([L(-42,18),L(42,18),L(0,128)],fill=C((232,170,95)))
-    for i in range(-2,3):
-        ld.line([L(i*20,26),L(i*7,112)],fill=C((196,130,62)),width=max(1,int(5*s*S)))
-        ld.line([L(-38,40+abs(i)*16),L(38,40+abs(i)*16)],fill=C((205,142,72),160),width=max(1,int(4*s*S)))
-    ld.ellipse(LB(-52,-52,52,38),fill=C(flavour))
-    for dx in (-34,-12,12,34):
-        ld.ellipse(LB(dx-13,16,dx+13,48),fill=C(flavour))
-    ld.ellipse(LB(-34,-44,2,-12),fill=C((255,255,255),110))
-    ld.ellipse(LB(-13,-72,13,-46),fill=C((225,45,75)))
-    ld.ellipse(LB(-7,-67,2,-58),fill=C((255,255,255),180))
-    for (dx,dy,col) in [(-28,-18,(255,90,120)),(8,-30,(80,190,240)),(26,-6,(255,205,60)),(-6,2,(120,220,140)),(34,-34,(180,120,255))]:
-        ld.line([L(dx,dy),L(dx+11,dy+5)],fill=C(col),width=max(1,int(6*s*S)))
-    if tilt: layer=layer.rotate(tilt,center=(ox*S,oy*S),resample=Image.BICUBIC)
-    return layer,(int((cx-ox)*S),int((cy-oy)*S))
+# ---------- crab customer (right foreground, reaching for the cone) ----------
+ellipse_a(858, 962, 132, 26, (196, 150, 84), 0.5)
+for sgn in (-1, 1):                                   # legs
+    for k in range(3):
+        line(858 + sgn * 78, 916 + k * 8, 858 + sgn * (128 + k * 8), 946 + k * 6, 13, (226, 84, 64))
+ellipse(858, 892, 102, 66, (245, 102, 78))            # body
+ellipse(858, 878, 88, 54, (255, 122, 94))
+ellipse_a(822, 856, 34, 20, (255, 170, 140), 0.8)
+ellipse_stroke(858, 892, 102, 66, 7, NAVY)
+# eye stalks, gazing up at the cone
+line(826, 842, 818, 786, 11, (226, 84, 64)); line(884, 842, 892, 786, 11, (226, 84, 64))
+circle(816, 774, 21, (255, 255, 255)); circle(894, 774, 21, (255, 255, 255))
+ellipse_stroke(816, 774, 21, 21, 5, NAVY); ellipse_stroke(894, 774, 21, 21, 5, NAVY)
+circle(810, 766, 9, NAVY); circle(888, 766, 9, NAVY)
+circle(807, 762, 3, (255, 255, 255)); circle(885, 762, 3, (255, 255, 255))
+arc(855, 896, 30, 20, math.pi * 0.15, math.pi * 0.85, 7, NAVY)   # happy mouth
+ellipse_a(792, 894, 18, 12, (255, 150, 145), 0.8)
+ellipse_a(918, 894, 18, 12, (255, 150, 145), 0.8)
+# big claw reaching up toward the offered cone
+line(782, 866, 756, 756, 26, (245, 102, 78))
+p1 = rellipse(734, 700, 21, 31, -0.3, (245, 102, 78))
+p2 = rellipse(776, 702, 21, 30, 0.3, (255, 122, 94))
+circle(752, 734, 39, (245, 102, 78))
+polyline(p1 + [p1[0]], 6, NAVY); polyline(p2 + [p2[0]], 6, NAVY)
+ellipse_stroke(752, 734, 39, 39, 6, NAVY, math.pi * 0.05, math.pi * 0.95)
+ellipse_a(736, 718, 14, 10, (255, 170, 140), 0.8)
+# small claw waving
+line(934, 866, 972, 810, 22, (245, 102, 78))
+p3 = rellipse(962, 764, 16, 24, -0.3, (245, 102, 78))
+p4 = rellipse(996, 766, 16, 23, 0.3, (255, 122, 94))
+circle(978, 792, 30, (245, 102, 78))
+polyline(p3 + [p3[0]], 6, NAVY); polyline(p4 + [p4[0]], 6, NAVY)
+ellipse_stroke(978, 792, 30, 30, 6, NAVY, math.pi * 0.05, math.pi * 0.95)
 
-def paste(item):
-    global img,d
-    layer,xy=item
-    img.paste(layer,xy,layer)
-    d=ImageDraw.Draw(img,"RGBA")
+# ---------- foreground beach bits ----------
+# starfish
+cx, cy = 120, 990
+pts = []
+for k in range(10):
+    a = -math.pi / 2 + k * math.pi / 5
+    r = 40 if k % 2 == 0 else 17
+    pts.append((cx + r * math.cos(a), cy + r * math.sin(a) * 0.8))
+poly(pts, (255, 150, 80)); polyline(pts + [pts[0]], 5, (205, 105, 48))
+for k in range(5):
+    a = -math.pi / 2 + k * 2 * math.pi / 5
+    circle(cx + 20 * math.cos(a), cy + 16 * math.sin(a), 4, (255, 210, 150))
+circle(cx, cy, 5, (255, 210, 150))
+# shells
+for (x, y, c) in [(920, 660, (255, 200, 210)), (64, 800, (255, 224, 190)), (958, 1000, (210, 190, 240))]:
+    ellipse(x, y, 26, 18, c); ellipse_stroke(x, y, 26, 18, 4, NAVY)
+    for k in range(-2, 3):
+        line(x, y + 14, x + k * 10, y - 14, 3, (190, 150, 140))
 
-paste(cone(228,262,1.05,(255,150,185),tilt=8))     # held high
-paste(cone(898,622,0.92,(150,225,190),tilt=-14))   # being handed over
+# ---------- encode PNG ----------
+def chunk(tag, data):
+    return (struct.pack(">I", len(data)) + tag + data +
+            struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff))
 
-# ---------- freezer cart front ----------
-# interior rim (open top) behind front panel
-ell(215,585,825,700,C((38,120,140)))
-ell(240,600,800,688,C((70,175,195)))
-# rows of colourful cones inside freezer around his waist
-flavours=[(255,150,185),(150,225,190),(255,220,110),(180,160,255),(255,170,110),(140,210,250)]
-for i,fx in enumerate([285,360,655,730]):
-    paste(cone(fx,622,0.62,flavours[i%len(flavours)],tilt=(-6 if i%2 else 6)))
-# cold vapour curls rising from freezer
-for (x,y,s) in [(300,560,1.0),(705,548,1.1),(620,585,0.8),(395,590,0.75)]:
-    pts=bez((x,y),(x-34*s,y-44*s),(x+36*s,y-78*s),(x-6*s,y-128*s))
-    line(pts,C((255,255,255),165),15*s)
-    line(pts,C((210,242,252),140),8*s)
-for (x,y,r) in [(270,668,26),(345,682,20),(455,690,24),(585,688,22),(690,680,26),(765,666,20)]:
-    poly([(x-r,y),(x-r*0.4,y-r*0.8),(x+r*0.5,y-r*0.7),(x+r,y),(x+r*0.4,y+r*0.55),(x-r*0.5,y+r*0.5)],C((215,245,252)),C((160,215,235)),3)
-    circ(x-r*0.25,y-r*0.3,5,C((255,255,255)))
-# front panel
-rrect(215,660,825,885,36,C((255,248,232)),C((215,175,145)),4)
-# pastel stripes on panel
-for i,x in enumerate(range(245,800,74)):
-    col=[(255,183,197),(168,230,207),(255,224,150),(170,215,250)][i%4]
-    rrect(x,690,x+40,855,18,C(col),)
-rrect(215,660,825,712,26,C((240,110,125)))
-rrect(215,660,825,688,26,C((255,145,160)))
-# big scoop emblem on cart (no text/logo): cone medallion centre
-circ(520,782,66,C((255,255,255)),C((240,110,125)),7)
-paste(cone(520,758,0.55,(255,150,185)))
-# handle + wheels
-line([(825,720),(905,700)],C((150,110,80)),13)
-circ(905,700,14,C((240,110,125)))
-for wx in (300,735):
-    circ(wx,902,46,C((70,70,90)))
-    circ(wx,902,30,C((240,240,245)))
-    circ(wx,902,12,C((240,110,125)))
-    for a in range(0,360,60):
-        line([(wx,902),(wx+26*math.cos(math.radians(a)),902+26*math.sin(math.radians(a)))],C((180,185,200)),6)
-# melt puddle spilling from cart bottom
-blob(520,928,215,34,C((190,232,250),215),0.10,4)
-blob(430,922,90,20,C((255,255,255),200),0.12,6)
-circ(700,918,10,C((255,255,255),220)); circ(360,936,8,C((255,255,255),200))
-
-# ---------- crab queue (customers) bottom right ----------
-def crab(cx,cy,s,body=(245,110,80),reach=False):
-    ell(cx-52*s,cy-30*s,cx+52*s,cy+34*s,C(body))
-    ell(cx-52*s,cy-30*s,cx+52*s,cy+8*s,C(lerp(body,(255,255,255),0.25)))
-    # legs
-    for side in (-1,1):
-        for i in range(3):
-            line([(cx+side*44*s,cy+(6+i*10)*s),(cx+side*(72+i*8)*s,cy+(26+i*12)*s)],C(lerp(body,(120,40,30),0.35)),8*s)
-    # claws
-    for side in (-1,1):
-        ax,ay=(cx+side*66*s, cy-52*s) if (reach and side==-1) else (cx+side*62*s, cy-34*s)
-        line([(cx+side*40*s,cy-8*s),(ax,ay+16*s)],C(body),11*s)
-        circ(ax,ay,24*s,C(body))
-        poly([(ax,ay-6*s),(ax+side*30*s,ay-30*s),(ax+side*8*s,ay+8*s)],C(lerp(body,(255,255,255),0.2)))
-    # eye stalks, eager
-    for side in (-1,1):
-        line([(cx+side*18*s,cy-26*s),(cx+side*22*s,cy-52*s)],C(body),7*s)
-        circ(cx+side*22*s,cy-58*s,13*s,C((255,255,255)))
-        circ(cx+side*22*s-3*s,cy-60*s,6*s,C((40,45,65)))
-    arc(cx-18*s,cy-8*s,cx+18*s,cy+20*s,15,165,C((120,45,40)),5*s)
-    circ(cx-32*s,cy+4*s,9*s,C((255,160,150),160)); circ(cx+32*s,cy+4*s,9*s,C((255,160,150),160))
-
-crab(905,815,1.05,reach=True)                 # front crab reaching for cone
-crab(812,925,0.78,(250,140,90))
-crab(935,955,0.62,(240,95,95))
-# coin in front crab's other claw
-circ(972,762,17,C((255,205,64)),C((215,160,40)),4)
-circ(972,762,9,C((255,228,130)))
-
-# ---------- seagull customer left, already got a cone ----------
-gx,gy=118,742
-ell(gx-58,gy-34,gx+62,gy+42,C((255,255,255)))
-ell(gx-58,gy-34,gx+62,gy+6,C((225,235,245)))
-poly([(gx-52,gy-6),(gx-108,gy-34),(gx-46,gy+22)],C((200,215,230)))  # wing/tail
-circ(gx+48,gy-44,34,C((255,255,255)))
-poly([(gx+76,gy-48),(gx+118,gy-36),(gx+76,gy-26)],C((250,150,50)))  # beak
-circ(gx+56,gy-54,6,C((40,45,65)))
-arc(gx+34,gy-72,gx+72,gy-44,200,330,C((40,45,65)),5)
-line([(gx-6,gy+40),(gx-6,gy+72)],C((250,150,50)),7)
-line([(gx+24,gy+40),(gx+24,gy+72)],C((250,150,50)),7)
-line([(gx-18,gy+74),(gx+6,gy+74)],C((250,150,50)),7)
-line([(gx+12,gy+74),(gx+36,gy+74)],C((250,150,50)),7)
-paste(cone(gx+96,gy-78,0.55,(255,220,110),tilt=16))
-# starfish + shells foreground
-def star(cx,cy,r,col):
-    pts=[]
-    for i in range(10):
-        a=-math.pi/2+i*math.pi/5; rr=r if i%2==0 else r*0.48
-        pts.append((cx+rr*math.cos(a),cy+rr*math.sin(a)))
-    poly(pts,C(col))
-    circ(cx,cy,r*0.2,C((255,255,255),160))
-star(88,972,34,(250,150,90)); star(660,978,24,(255,130,150))
-for (x,y) in [(250,972),(600,962),(150,830)]:
-    ell(x-24,y-15,x+24,y+15,C((255,205,215)))
-    for dx in (-14,0,14): line([(x+dx,y-12),(x+dx*1.4,y+12)],C((235,150,170)),4)
-# beach ball far left
-circ(66,640,42,C((255,255,255)))
-d.pieslice(box(24,598,108,682),-60,60,fill=C((240,90,110)))
-d.pieslice(box(24,598,108,682),120,240,fill=C((80,190,240)))
-circ(66,640,10,C((255,220,110)))
-
-# gentle vignette warmth
-vig=Image.new("L",(W,W),0); vd=ImageDraw.Draw(vig)
-vd.ellipse(box(-260,-260,1284,1284),fill=255)
-vig=vig.filter(ImageFilter.GaussianBlur(35*S))
-warm=Image.new("RGB",(W,W),(255,214,160))
-img=Image.composite(img,Image.blend(img,warm,0.16),vig)
-
-out=img.resize((1024,1024),Image.LANCZOS)
-os.makedirs("/output",exist_ok=True)
-out.save("/output/entry.png",optimize=True)
-print("wrote /output/entry.png", out.size)
+raw = bytearray()
+for y in range(H):
+    raw.append(0)
+    raw += buf[y * W * 3:(y + 1) * W * 3]
+png = (b"\x89PNG\r\n\x1a\n" +
+       chunk(b"IHDR", struct.pack(">IIBBBBB", W, H, 8, 2, 0, 0, 0)) +
+       chunk(b"IDAT", zlib.compress(bytes(raw), 6)) +
+       chunk(b"IEND", b""))
+out = os.environ.get("ENTRY_OUT", "/output/entry.png")
+d = os.path.dirname(out)
+if d:
+    os.makedirs(d, exist_ok=True)
+with open(out, "wb") as f:
+    f.write(png)
+print(out, len(png))
